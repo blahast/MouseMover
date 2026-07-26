@@ -1,9 +1,7 @@
 #include <Arduino.h>
-
-#include <SPI.h>
 #include <math.h>
 
-// Direction flags
+// Change motor orientation
 const bool INVERT_ROTATION_DIR = false; 
 const bool INVERT_BELT_DIR = false;
 
@@ -68,7 +66,7 @@ Command buffer[BUFFER_SIZE];
 volatile uint8_t bufferHead = 0; 
 volatile uint8_t bufferTail = 0;  
 
-// Stepper state variables used in ISR
+// Stepper state variables
 volatile int tickCounter = TICKS_PER_FRAME; 
 volatile int currentBeltSteps = 0;
 volatile int currentRotSteps = 0;
@@ -84,7 +82,7 @@ const float MM_PER_BELT_STEP = (PULLEY_TEETH * TOOTH_PITCH) / STEPS_PER_REV;
 const float STEPS_PER_PIXEL = MM_PER_PIXEL / MM_PER_BELT_STEP;
 const float MS_PER_FRAME = (1000.0 * TICKS_PER_FRAME) / TIMER_FREQUENCY;
 
-// Current virtual machine state
+// Current machine state
 float currX = 0.0;           
 float currY = 0.0;         
 float currAngle = -PI / 2.0; 
@@ -100,7 +98,7 @@ void setup() {
   pinMode(EN_PIN, OUTPUT);
   digitalWrite(EN_PIN, LOW); 
 
-  // Setup Timer1 for hardware interrupts (CTC mode)
+  // Setup Timer1 for interrupts
   noInterrupts(); 
   TCCR1A = 0;
   TCCR1B = 0;
@@ -125,11 +123,14 @@ void pushFrame(int16_t belt, int16_t rot) {
   buffer[bufferHead].rotSteps = rot;
   bufferHead = nextHead;
 
-  // Update virtual coordinates based on movement
+  // Update coordinates based on movement
   currAngle += rot * RAD_PER_ROT_STEP;
   float pixelDisplacement = (float)belt / STEPS_PER_PIXEL; 
   currX += pixelDisplacement * cos(currAngle);
   currY += pixelDisplacement * sin(currAngle);
+
+  while (currAngle > PI) currAngle -= 2.0 * PI;
+  while (currAngle < -PI) currAngle += 2.0 * PI;
 }
 
 // Generate empty frames to create a pause
@@ -170,7 +171,7 @@ void generateRotation(long stepAngle, float maxVel, float accel) {
   }
 }
 
-// Generate a linear movement combined with a sine wave rotation (spline)
+// Generate a linear movement combined with a sine wave rotation
 void generateSpline(long stepLength, int distPixels, float maxRotAmp, int waveCount, float maxVel, float accel) {
   long stepsRemaining = abs(stepLength);
   if (stepsRemaining == 0) return;
@@ -202,11 +203,10 @@ void generateSpline(long stepLength, int distPixels, float maxRotAmp, int waveCo
 }
 
 // Move to a random corner to reset physical position
-void performCalibration() {
+void homing() {
   int corner = random(0, 4);
   float targetX, targetY, newX, newY;
 
-  // Determine target coordinates far outside the boundaries to ensure hitting the physical limit
   switch(corner) {
     case 0: 
       targetX = -4000.0; targetY = -4000.0;
@@ -235,12 +235,12 @@ void performCalibration() {
   while (deltaAngle > PI) deltaAngle -= 2.0 * PI;
   while (deltaAngle < -PI) deltaAngle += 2.0 * PI;
 
-  // Execute fast rotation towards corner
+  // Rotation towards corner
   long rotSteps = round(deltaAngle / RAD_PER_ROT_STEP);
   generateRotation(rotSteps, MAX_ROT_SPEED, MAX_ROT_ACCEL);
   insertPause(200);
 
-  // Execute fast linear motion into the corner
+  // Move into the corner
   float distPixels = sqrt(dx * dx + dy * dy);
   long beltSteps = round(distPixels * STEPS_PER_PIXEL);
   generateSpline(beltSteps, distPixels, 0.0, 0, MAX_BELT_SPEED, MAX_LIN_ACCEL);
@@ -253,13 +253,13 @@ void performCalibration() {
 }
 
 void loop() {
-  // Handle periodic calibration
+  // Periodic homing
   if (movesUntilCalib <= 0) {
-    performCalibration();
+    homing();
     movesUntilCalib = random(MIN_MOVES_BEFORE_CALIB, MAX_MOVES_BEFORE_CALIB + 1); 
   }
 
-  // Generate random target within workspace
+  // Generate random target
   float targetX = random(MIN_X, MAX_X);
   float targetY = random(MIN_Y, MAX_Y);
 
@@ -282,7 +282,7 @@ void loop() {
     distPixels = -distPixels; 
   }
 
-  // Randomize dynamic parameters for this move
+  // Randomize dynamic parameters
   float currentRotVel = randomFloat(MIN_ROT_SPEED, MAX_ROT_SPEED);
   float currentRotAccel = randomFloat(MIN_ROT_ACCEL, MAX_ROT_ACCEL);
   float currentBeltVel = randomFloat(MIN_BELT_SPEED, MAX_BELT_SPEED);
@@ -303,7 +303,7 @@ void loop() {
   movesUntilCalib--;
 }
 
-// Timer1 Interrupt Service Routine (handles DDA stepping algorithm)
+// Timer1 interrupt
 ISR(TIMER1_COMPA_vect) {
   if (tickCounter >= TICKS_PER_FRAME) {
     tickCounter = 0;
@@ -338,7 +338,7 @@ ISR(TIMER1_COMPA_vect) {
     }
   }
 
-  // Generate step pulses using Bresenham/DDA style accumulators
+  // Generate step pulses using DDA
   if (isMoving) {
     bool stepBelt = false;
     bool stepRot = false;
